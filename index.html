@@ -38,6 +38,18 @@
 <link rel="apple-touch-startup-image" media="screen and (device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait) and (prefers-color-scheme: dark)" href="./icons/launch/320x568@2x-dark.png">
 <meta name="theme-color" content="#FBF8F2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1A1614" media="(prefers-color-scheme: dark)">
+<script>
+// Startup safety net, part 1: remember the last error so the "didn't start"
+// screen (and the next launch) can say what went wrong.
+window.__bootErrors = [];
+window.addEventListener("error", function(e){
+  try{
+    var m = (e.message || "Script error") + (e.filename ? " (" + e.filename.split("/").pop() + ":" + (e.lineno||"?") + ")" : "");
+    window.__bootErrors.push(m);
+    localStorage.setItem("thoc_last_error", new Date().toISOString() + " " + m);
+  }catch(_){}
+});
+</script>
 <script>try{var t=localStorage.getItem("thoc_theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -272,6 +284,13 @@
   .toast.toast-enter{animation:toastIn .25s ease-out;}
   @keyframes toastIn{from{opacity:0;transform:translate(-50%,8px);}}
   .loading-screen{flex:1;display:flex;align-items:center;justify-content:center;color:var(--ink-soft);}
+  .boot{min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:var(--ink-soft);}
+  .boot-mark{color:var(--accent);}
+  .boot-title{font-size:20px;font-weight:700;color:var(--ink);}
+  .boot-note{margin:0;font-size:15px;max-width:300px;}
+  .boot-err{margin:6px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-soft);max-width:320px;word-break:break-word;}
+  .version-line{margin:4px 0 0;text-align:center;font-size:12px;color:var(--ink-soft);}
+  .beta-pill{margin-left:6px;padding:1px 7px;border-radius:999px;background:var(--accent-strong);color:#fff;font-size:11px;font-weight:700;vertical-align:2px;}
   .skeleton{padding:0 18px;}
   .sk-row{height:58px;border-radius:14px;background:var(--card);border:1px solid var(--border);margin-bottom:8px;position:relative;overflow:hidden;}
   .sk-row::before{content:"";position:absolute;left:14px;top:15px;width:28px;height:28px;border-radius:50%;border:2px solid var(--border);}
@@ -295,12 +314,29 @@
 </style>
 </head>
 <body>
-<div id="app"></div>
+<!-- Painted before any JavaScript runs, so a slow or failed start is never a blank screen. -->
+<div id="app"><div class="boot" id="boot"><div class="boot-mark"><svg viewBox="0 0 100 100" width="72" height="72" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 24h12l7 14"/><path d="M32 38h56l-7.5 30H39.5z"/></g><circle cx="46" cy="83" r="6" fill="currentColor"/><circle cx="74" cy="83" r="6" fill="currentColor"/><path d="M60 58.5C52.5 52.5 44.5 48 44.5 41a7.75 7.75 0 0 1 15.5-1.2A7.75 7.75 0 0 1 75.5 41c0 7-8 11.5-15.5 17.5z" fill="currentColor" style="stroke:var(--bg);stroke-width:5;stroke-linejoin:round;"/></svg></div><p class="boot-note">Opening One Cart…</p></div></div>
 <!-- iOS has no vibration API, but toggling a switch-style checkbox gives a
      system haptic tick (iOS 17.4+). Clicked programmatically on check-off. -->
 <input type="file" accept="image/*" capture="environment" id="photo-camera-input" class="sr-file" tabindex="-1" aria-hidden="true">
 <input type="file" accept="image/*" id="photo-library-input" class="sr-file" tabindex="-1" aria-hidden="true">
 <input type="checkbox" switch id="haptic-switch" tabindex="-1" aria-hidden="true" style="position:fixed;left:-100px;top:-100px;opacity:0;pointer-events:none;">
+<script>
+// Startup safety net, part 2: if the app hasn't drawn itself within 12s
+// (its code failed to load or crashed on the first draw), replace the
+// "Opening…" screen with a way out and the error, if any.
+setTimeout(function(){
+  if(window.__appRendered) return;
+  var a = document.getElementById("app"); if(!a) return;
+  var last = (window.__bootErrors || []).slice(-1)[0] || "";
+  var esc = function(s){ return String(s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); };
+  a.innerHTML = '<div class="boot"><div class="boot-mark">' + (document.querySelector("#boot .boot-mark") || {innerHTML:""}).innerHTML + '</div>' +
+    '<div class="boot-title">One Cart didn\u2019t start</div>' +
+    '<p class="boot-note">' + (navigator.onLine === false ? "You look offline. " : "") + 'Your list is safe. Try reloading.</p>' +
+    '<button class="btn btn-primary" onclick="location.reload()">Reload</button>' +
+    (last ? '<p class="boot-err">' + esc(last) + '</p>' : '') + '</div>';
+}, 12000);
+</script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
 import {
@@ -421,6 +457,10 @@ if(URL_JOIN_CODE){
   history.replaceState(null, "", location.origin + location.pathname);
 }
 
+// Shown at the bottom of Settings so we can tell which build a phone is running.
+// tools/make-beta.sh rewrites APP_CHANNEL to "beta" for the /beta/ copy.
+var APP_VERSION = "2026.11.28";
+var APP_CHANNEL = "live";
 var IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints > 1);
 var IS_STANDALONE = navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
 
@@ -1521,6 +1561,7 @@ function doRender(soft){
   var toastEl = document.querySelector(".toast"), barEl = document.querySelector(".bottom-bar");
   if(toastEl && barEl && !S.sheet) toastEl.style.bottom = (barEl.offsetHeight + 12) + "px";
 
+  window.__appRendered = true;
   if(!S.authReady) return;
   if(!inApp){
     if(!S.loadingSpace) bindEntry();
@@ -1529,6 +1570,7 @@ function doRender(soft){
   }
   bindApp();
   if(S.sheet) bindSheet();
+  window.__appRendered = true;
 }
 
 /* ---------------- entry screen (name + list code) ---------------- */
@@ -1747,7 +1789,7 @@ var RMARK = "\u0001R\u0001";
 function appHtml(){
   var listCount = S.items.filter(function(it){ return it.status==="active"; }).length;
   var html = '';
-  html += '<div class="app-header"><div class="app-title"><span class="mark">'+markSvg(26)+'</span><span class="title-text">One Cart</span></div>'+
+  html += '<div class="app-header"><div class="app-title"><span class="mark">'+markSvg(26)+'</span><span class="title-text">One Cart'+(APP_CHANNEL==="beta" ? '<span class="beta-pill">BETA</span>' : '')+'</span></div>'+
     '<div class="header-actions">'+
     '<button class="icon-btn" id="nudge-btn" aria-label="Nudge your partner">'+ICONS.send+'</button>'+
     '<button class="icon-btn" id="help-btn" aria-label="Help">'+ICONS.help+'</button>'+
@@ -2367,6 +2409,9 @@ function settingsSheetHtml(){
       '<button class="btn btn-secondary btn-block" id="switch-list-btn">Use a different list</button>'+
       '</div>';
   }
+  var lastErr = ""; try{ lastErr = localStorage.getItem("thoc_last_error") || ""; }catch(e){}
+  html += '<p class="version-line">Version '+escapeHtml(APP_VERSION)+(APP_CHANNEL==="beta" ? ' · beta' : '')+'</p>';
+  if(lastErr) html += '<p class="version-line" style="word-break:break-word;">Last error: '+escapeHtml(lastErr.slice(0,160))+'</p>';
 
   html += '</div></div>';
   return html;

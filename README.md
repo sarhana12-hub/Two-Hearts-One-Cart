@@ -62,6 +62,19 @@ PWA, synced in real time through Firebase Firestore, hosted on GitHub Pages.
   list (with Undo). Pull any sheet down to dismiss it.
 - **Themes**: follows the system, or pin light/dark in Settings.
 
+## Releasing safely
+
+1. Run `tools/make-beta.sh` and publish only `beta/index.html`. The Home
+   Screen app keeps loading `index.html`, so nobody is affected.
+2. Open `/beta/` in a Safari tab on each phone and use it for a bit. It is
+   the same list, with a BETA badge; Settings shows the version.
+3. When it's good, publish `index.html` at a moment when neither of you is
+   in the app, so nobody loads it mid-deploy.
+
+If the app ever fails to start, it shows "One Cart didn't start" with a
+Reload button and the error, instead of a blank screen, and Settings shows
+the last error on the next launch.
+
 ## Design system
 
 - **Type**: the platform font (SF Pro on iPhone). Body 16, item names 17/600,
@@ -80,6 +93,7 @@ PWA, synced in real time through Firebase Firestore, hosted on GitHub Pages.
 | `index.html` | The whole app: styles, data layer, state, rendering, sheets. |
 | `sw.js` | Service worker. Network-first for the shell, cache-first for pinned CDN libraries, hands-off for Firestore and other APIs. |
 | `manifest.json`, `icons/` | PWA install metadata. |
+| `tools/make-beta.sh` | Builds `beta/index.html`, a copy of the app at `/beta/` with a BETA badge, for trying a release in a Safari tab before it reaches the Home Screen app. |
 | `tools/make-assets.mjs` | Regenerates every icon and iOS launch image from the vector mark. |
 
 ## Developing
