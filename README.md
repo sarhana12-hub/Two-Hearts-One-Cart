@@ -51,11 +51,6 @@ PWA, synced in real time through Firebase Firestore, hosted on GitHub Pages.
   list takes a confirm, and the join screen offers "Back to …". The app also
   asks the browser to keep its storage, and the Home Screen app is exempt
   from Safari's 7-day storage clearing.
-- **Partner presence**: a small green dot says "Lexi has the list open"
-  (a heartbeat every 20s while the app is on screen, cleared the moment it's
-  closed, stale after 60s). Once Lexi checks something off, it becomes
-  "Lexi is shopping · 3 of 12 in the cart" for 20 minutes after her last
-  check-off. Your own other devices never show, and each name shows once.
 - **Offline**: Firestore's IndexedDB cache keeps the list readable and
   writable without signal; changes sync when you're back online.
 - **Gestures**: swipe a row right to check it off, left to take it off the
@@ -93,7 +88,7 @@ Item documents look like:
 
 ```
 name, nameKey (lowercase), emoji, storeTags[], status: active|done|suggested,
-checked, checkedBy, checkedAt, note, noteImage (https URL or data:image/jpeg), noteThumb, photoPinned, timesAdded, addedBy (uid), createdAt, lastAddedAt, lastDoneAt
+checked, note, noteImage (https URL or data:image/jpeg), noteThumb, photoPinned, timesAdded, addedBy (uid), createdAt, lastAddedAt, lastDoneAt
 ```
 
 Status transitions: `suggested/done → active` (add), `active → done` (move to
