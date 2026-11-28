@@ -290,7 +290,6 @@ window.addEventListener("error", function(e){
   .boot-note{margin:0;font-size:15px;max-width:300px;}
   .boot-err{margin:6px 0 0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink-soft);max-width:320px;word-break:break-word;}
   .version-line{margin:4px 0 0;text-align:center;font-size:12px;color:var(--ink-soft);}
-  .beta-pill{margin-left:6px;padding:1px 7px;border-radius:999px;background:var(--accent-strong);color:#fff;font-size:11px;font-weight:700;vertical-align:2px;}
   .skeleton{padding:0 18px;}
   .sk-row{height:58px;border-radius:14px;background:var(--card);border:1px solid var(--border);margin-bottom:8px;position:relative;overflow:hidden;}
   .sk-row::before{content:"";position:absolute;left:14px;top:15px;width:28px;height:28px;border-radius:50%;border:2px solid var(--border);}
@@ -458,9 +457,7 @@ if(URL_JOIN_CODE){
 }
 
 // Shown at the bottom of Settings so we can tell which build a phone is running.
-// tools/make-beta.sh rewrites APP_CHANNEL to "beta" for the /beta/ copy.
 var APP_VERSION = "2026.11.28";
-var APP_CHANNEL = "live";
 var IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==="MacIntel" && navigator.maxTouchPoints > 1);
 var IS_STANDALONE = navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
 
@@ -1789,7 +1786,7 @@ var RMARK = "\u0001R\u0001";
 function appHtml(){
   var listCount = S.items.filter(function(it){ return it.status==="active"; }).length;
   var html = '';
-  html += '<div class="app-header"><div class="app-title"><span class="mark">'+markSvg(26)+'</span><span class="title-text">One Cart'+(APP_CHANNEL==="beta" ? '<span class="beta-pill">BETA</span>' : '')+'</span></div>'+
+  html += '<div class="app-header"><div class="app-title"><span class="mark">'+markSvg(26)+'</span><span class="title-text">One Cart</span></div>'+
     '<div class="header-actions">'+
     '<button class="icon-btn" id="nudge-btn" aria-label="Nudge your partner">'+ICONS.send+'</button>'+
     '<button class="icon-btn" id="help-btn" aria-label="Help">'+ICONS.help+'</button>'+
@@ -2410,7 +2407,7 @@ function settingsSheetHtml(){
       '</div>';
   }
   var lastErr = ""; try{ lastErr = localStorage.getItem("thoc_last_error") || ""; }catch(e){}
-  html += '<p class="version-line">Version '+escapeHtml(APP_VERSION)+(APP_CHANNEL==="beta" ? ' · beta' : '')+'</p>';
+  html += '<p class="version-line">Version '+escapeHtml(APP_VERSION)+'</p>';
   if(lastErr) html += '<p class="version-line" style="word-break:break-word;">Last error: '+escapeHtml(lastErr.slice(0,160))+'</p>';
 
   html += '</div></div>';
