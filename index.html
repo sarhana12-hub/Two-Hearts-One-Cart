@@ -98,6 +98,9 @@
   svg.ic{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;}
   svg.ic.sm{width:18px;height:18px;}
   .shell{max-width:480px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column;}
+  /* Render regions (see doRender): #r-main's children lay out as if it
+     weren't there, so .list still fills the column and the bottom bar sticks. */
+  #r-main{display:contents;}
   button{font:inherit;touch-action:manipulation;}
   .check-circle,.item-row{touch-action:manipulation;}
   input,textarea{font:inherit;}
@@ -357,15 +360,13 @@ function slugify(s){
 var toastTimer=null;
 function showToast(msg, action){
   S.toast = {msg: msg, action: action||null};
-  renderPreservingInput();
+  backgroundRender();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(function(){ S.toast=null; renderPreservingInput(); }, action ? 6000 : 2200);
+  toastTimer = setTimeout(function(){ S.toast=null; backgroundRender(); }, action ? 6000 : 2200);
 }
 function toastHtml(){
   var t = S.toast;
-  var cls = t.entered ? "" : " toast-enter";
-  t.entered = true;
-  return '<div class="toast'+cls+'" role="status"><span>'+escapeHtml(t.msg)+'</span>'+
+  return '<div class="toast" role="status"><span>'+escapeHtml(t.msg)+'</span>'+
     (t.action ? '<button class="toast-action" id="toast-action-btn">'+escapeHtml(t.action.label)+'</button>' : '')+'</div>';
 }
 function bindToast(){
@@ -1111,8 +1112,8 @@ function endGesture(){
   S.gesturing = false;
   if(S.renderPending){ S.renderPending = false; renderPreservingInput(); }
 }
-window.addEventListener("online", function(){ S.offline=false; renderPreservingInput(); });
-window.addEventListener("offline", function(){ S.offline=true; renderPreservingInput(); });
+window.addEventListener("online", function(){ S.offline=false; backgroundRender(); });
+window.addEventListener("offline", function(){ S.offline=true; backgroundRender(); });
 document.addEventListener("keydown", function(e){
   if(e.key!=="Escape") return;
   if(S.photoViewer){ S.photoViewer = null; render(); }
@@ -1122,11 +1123,9 @@ document.addEventListener("keydown", function(e){
 // Sheets slide in only on the render that first shows them; later re-renders
 // (every Firestore snapshot redraws the sheet) must not replay the animation.
 function openSheet(sheet){ S.sheet = sheet; render(); }
-function sheetEnterClass(){
-  if(!S.sheet || S.sheet.entered) return "";
-  S.sheet.entered = true;
-  return " sheet-enter";
-}
+// The slide-up is added by doRender right after the sheet region is first
+// built, so the sheet's HTML is identical on later renders and isn't rebuilt.
+function sheetEnterClass(){ return ""; }
 
 /* ---------------- nudges ("anything else?") ---------------- */
 // Anonymous sign-in is per browser storage, and on iPhone the Safari tab and
@@ -1283,7 +1282,7 @@ function presenceBeat(){
   if(S.spaceCode && S.meUid && document.visibilityState==="visible"){
     store.updatePresence(S.spaceCode, S.meUid, S.me).catch(function(){});
   }
-  renderPreservingInput();
+  backgroundRender();
 }
 function startPresenceHeartbeat(){
   stopPresenceHeartbeat();
@@ -1328,73 +1327,128 @@ function requestPersistentStorage(){
 
 /* ---------------- render root ---------------- */
 var app = document.getElementById("app");
-function render(){
+// Rendering works on regions: the screen is a few containers (top, input
+// row, suggestions, main area, toast, sheet, photo viewer), and a render
+// rewrites only the ones whose HTML actually changed. Typing in the search
+// box therefore updates the suggestions and the list, never the box itself:
+// on iPhone, replacing the field you're typing in resets autocorrect and
+// predictive text and drops keystrokes.
+//
+// render() / renderPreservingInput(): immediate, for direct user actions.
+// backgroundRender(): coalesced to one per frame, for typing, sync updates,
+// presence and toasts. It also leaves alone any region holding the text
+// field you're typing in; that region catches up when the field loses focus.
+var APP_SHELL = '<div class="shell"><div class="app-top"><div id="r-top"></div><div id="r-add"></div><div id="r-sugg"></div></div><div id="r-main"></div></div>';
+var rootMode = null, softDeferred = false, bgQueued = false;
+function ensureRoot(){
+  if(document.getElementById("r-shell")) return;
+  app.innerHTML = '<div id="r-shell"></div><div id="r-toast"></div><div id="r-sheet"></div><div id="r-viewer"></div>';
+}
+function isTextField(el){
+  if(!el) return false;
+  if(el.tagName==="TEXTAREA") return true;
+  return el.tagName==="INPUT" && !/^(checkbox|radio|button|submit|reset|file|range|color|image|hidden)$/i.test(el.type||"");
+}
+function setRegion(id, html, soft){
+  var el = document.getElementById(id);
+  if(!el || el.__html === html) return false;
+  if(soft){
+    var a = document.activeElement;
+    if(isTextField(a) && el.contains(a)){ softDeferred = true; return false; }
+  }
+  // Inline photos are big strings; hand the already-decoded <img> back to the
+  // new DOM when its source hasn't changed so nothing flickers.
+  var keep = {};
+  el.querySelectorAll("img[data-keep]").forEach(function(im){ keep[im.getAttribute("data-keep")] = im; });
+  // The barcode scanner streams into #scan-video; keep the live element so
+  // the preview doesn't go black.
+  var liveVideo = el.querySelector("#scan-video");
+  el.innerHTML = html;
+  el.__html = html;
+  if(liveVideo && liveVideo.srcObject){
+    var nv = el.querySelector("#scan-video");
+    if(nv) nv.replaceWith(liveVideo);
+  }
+  el.querySelectorAll("img[data-keep]").forEach(function(im){
+    var old = keep[im.getAttribute("data-keep")];
+    if(old && old !== im && old.getAttribute("src") === im.getAttribute("src")) im.replaceWith(old);
+  });
+  return true;
+}
+function render(){ doRender(false); }
+function renderPreservingInput(){ doRender(false); }
+function backgroundRender(){
+  if(bgQueued) return;
+  bgQueued = true;
+  requestAnimationFrame(function(){ bgQueued = false; doRender(true); });
+}
+// A region was held back because you were typing in it; catch up once focus moves.
+document.addEventListener("focusout", function(){
+  if(softDeferred){ softDeferred = false; setTimeout(backgroundRender, 0); }
+});
+function doRender(soft){
   // A finger is mid-swipe or mid-drag: replacing the DOM now would yank the
   // row away. Apply the latest state as soon as the gesture ends.
   if(S.gesturing){ S.renderPending = true; return; }
-  var html;
-  if(!S.authReady){
-    html = '<div class="shell">'+skeletonHtml(S.offline ? "Waiting for a connection…" : "Connecting…")+'</div>';
-  } else if(!S.spaceCode || S.loadingSpace){
-    var slow = S.loadingSpace && Date.now() - (S.loadingSince||0) > 3000;
-    html = '<div class="shell">'+ (S.loadingSpace
-      ? skeletonHtml(S.offline ? "No connection right now — your list opens as soon as you're back online." : (slow ? "Still opening your list…" : "Opening your list…"), slow)
-      : entryHtml()) +'</div>';
+  ensureRoot();
+
+  // Immediate renders may have to rebuild a region holding the focused field
+  // (e.g. a form you just submitted); put focus, text and cursor back.
+  var save = null, noteBefore = null, noteElBefore = null;
+  if(!soft){
+    var active = document.activeElement;
+    if(isTextField(active) && active.id) save = {el:active, id:active.id, value:active.value, start:active.selectionStart, end:active.selectionEnd};
+    // The note box saves on a debounce, so it can hold unsaved text while
+    // unfocused (you just tapped a store tag). Keep that text through a rebuild.
+    noteElBefore = document.getElementById("item-note-input");
+    if(noteElBefore && noteElBefore !== active) noteBefore = noteElBefore.value;
+  }
+
+  var inApp = S.authReady && S.spaceCode && !S.loadingSpace;
+  if(!inApp){
+    var shellHtml;
+    if(!S.authReady){
+      shellHtml = '<div class="shell">'+skeletonHtml(S.offline ? "Waiting for a connection…" : "Connecting…")+'</div>';
+    } else {
+      var slow = S.loadingSpace && Date.now() - (S.loadingSince||0) > 3000;
+      shellHtml = '<div class="shell">'+ (S.loadingSpace
+        ? skeletonHtml(S.offline ? "No connection right now — your list opens as soon as you're back online." : (slow ? "Still opening your list…" : "Opening your list…"), slow)
+        : entryHtml()) +'</div>';
+    }
+    setRegion("r-shell", shellHtml, soft);
+    rootMode = "other";
   } else {
-    html = '<div class="shell">'+appHtml()+'</div>';
+    if(rootMode !== "app"){
+      var shellEl = document.getElementById("r-shell");
+      shellEl.innerHTML = APP_SHELL; shellEl.__html = null;
+      rootMode = "app";
+    }
+    var parts = appHtml().split(RMARK);
+    setRegion("r-top", parts[0]||"", soft);
+    setRegion("r-add", parts[1]||"", soft);
+    setRegion("r-sugg", parts[2]||"", soft);
+    setRegion("r-main", parts[3]||"", soft);
   }
-  if(S.toast) html += toastHtml();
-  if(S.sheet) html += sheetHtml();
-  if(S.photoViewer && S.spaceCode && !S.loadingSpace) html += photoViewerHtml();
-  // Inline photos are big strings; hand the already-decoded <img> back to the
-  // new DOM when its source hasn't changed so nothing flickers on re-render.
-  var keepImgs = {};
-  document.querySelectorAll("img[data-keep]").forEach(function(im){ keepImgs[im.getAttribute("data-keep")] = im; });
-  // The barcode scanner streams into #scan-video; a re-render would replace
-  // it with a blank element and the preview would go black. Re-adopt the live
-  // one instead.
-  var liveVideo = document.getElementById("scan-video");
-  app.innerHTML = html;
-  if(liveVideo && liveVideo.srcObject){
-    var newVideo = document.getElementById("scan-video");
-    if(newVideo) newVideo.replaceWith(liveVideo);
+  var toastBuilt = setRegion("r-toast", S.toast ? toastHtml() : "", soft);
+  var sheetBuilt = setRegion("r-sheet", S.sheet ? sheetHtml() : "", soft);
+  setRegion("r-viewer", (S.photoViewer && inApp) ? photoViewerHtml() : "", soft);
+  if(toastBuilt && S.toast && !S.toast.entered){
+    var tEl = document.querySelector("#r-toast .toast"); if(tEl) tEl.classList.add("toast-enter");
+    S.toast.entered = true;
   }
-  document.querySelectorAll("img[data-keep]").forEach(function(im){
-    var old = keepImgs[im.getAttribute("data-keep")];
-    if(old && old !== im && old.getAttribute("src") === im.getAttribute("src")) im.replaceWith(old);
-  });
-  bindToast();
-  bindPhotoViewer();
-  // Keep the toast clear of the sticky bottom bar (and its Undo tappable).
-  var toastEl = document.querySelector(".toast"), barEl = document.querySelector(".bottom-bar");
-  if(toastEl && barEl && !S.sheet) toastEl.style.bottom = (barEl.offsetHeight + 12) + "px";
+  if(sheetBuilt && S.sheet && !S.sheet.entered){
+    var bEl = document.querySelector("#r-sheet .sheet-backdrop"); if(bEl) bEl.classList.add("sheet-enter");
+    S.sheet.entered = true;
+  }
 
-  if(!S.authReady) return;
-  if(!S.spaceCode || S.loadingSpace){
-    if(!S.loadingSpace) bindEntry();
-    else { var esc = document.getElementById("loading-escape-btn"); if(esc) esc.onclick = function(){ leaveToEntry(); }; }
-    return;
-  }
-  bindApp();
-  if(S.sheet) bindSheet();
-}
+  // Text the app set itself (cleared after Add, reset on tab switch). Typing
+  // keeps these equal, so this never writes mid-word.
+  var ni = document.getElementById("new-item-input");
+  if(ni && ni.value !== (S.searchQuery||"")) ni.value = S.searchQuery||"";
+  var bs = document.getElementById("browse-search");
+  if(bs && bs.value !== (S.browseQuery||"")) bs.value = S.browseQuery||"";
 
-// Real-time snapshots can fire mid-keystroke (e.g. your own write echoing
-// back, or your partner editing at the same moment). A plain render() would
-// wipe out whatever is being typed, so preserve the focused text input's
-// value/cursor/scroll across the re-render.
-function renderPreservingInput(){
-  var active = document.activeElement;
-  var save = null;
-  if(active && (active.tagName==="INPUT" || active.tagName==="TEXTAREA") && active.id){
-    save = {id:active.id, value:active.value, start:active.selectionStart, end:active.selectionEnd};
-  }
-  // The note textarea saves on a debounce, so it can hold unsaved text while
-  // unfocused (user just tapped a store tag). Keep that text through the redraw.
-  var noteEl = document.getElementById("item-note-input");
-  var pendingNote = (noteEl && (!save || save.id!=="item-note-input")) ? noteEl.value : null;
-  render();
-  if(save){
+  if(save && !document.body.contains(save.el)){
     var el = document.getElementById(save.id);
     if(el){
       el.value = save.value;
@@ -1402,10 +1456,25 @@ function renderPreservingInput(){
       try{ el.setSelectionRange(save.start, save.end); }catch(e){}
     }
   }
-  if(pendingNote !== null){
+  if(noteBefore !== null && noteElBefore && !document.body.contains(noteElBefore)){
     var n2 = document.getElementById("item-note-input");
-    if(n2 && n2.value !== pendingNote) n2.value = pendingNote;
+    if(n2 && n2.value !== noteBefore) n2.value = noteBefore;
   }
+
+  bindToast();
+  bindPhotoViewer();
+  // Keep the toast clear of the sticky bottom bar (and its Undo tappable).
+  var toastEl = document.querySelector(".toast"), barEl = document.querySelector(".bottom-bar");
+  if(toastEl && barEl && !S.sheet) toastEl.style.bottom = (barEl.offsetHeight + 12) + "px";
+
+  if(!S.authReady) return;
+  if(!inApp){
+    if(!S.loadingSpace) bindEntry();
+    else { var esc = document.getElementById("loading-escape-btn"); if(esc) esc.onclick = function(){ leaveToEntry(); }; }
+    return;
+  }
+  bindApp();
+  if(S.sheet) bindSheet();
 }
 
 /* ---------------- entry screen (name + list code) ---------------- */
@@ -1441,7 +1510,7 @@ function entryHtml(){
 function bindEntry(){
   var nameEl = document.getElementById("entry-name");
   var codeEl = document.getElementById("entry-code");
-  if(!S.me && nameEl){ setTimeout(function(){ nameEl.focus(); },0); }
+  if(!S.me && nameEl && !isTextField(document.activeElement)){ setTimeout(function(){ if(!isTextField(document.activeElement)) nameEl.focus(); },0); }
   var b;
   if((b=document.getElementById("entry-generate"))) b.onclick = function(){ codeEl.value = genCode(); codeEl.focus(); };
   if((b=document.getElementById("entry-change-name"))) b.onclick = function(){ S.me = null; render(); };
@@ -1482,11 +1551,11 @@ function enterSpace(code){
   unsubs.push(store.subscribeSpace(code, function(sp){
     S.space = sp;
     if(S.loadingSpace){ S.loadingSpace = false; render(); return; }
-    renderPreservingInput();
+    backgroundRender();
   }, syncError));
-  unsubs.push(store.subscribeItems(code, function(items){ S.items = items; pruneStalePhotos(items); renderPreservingInput(); }, syncError));
-  unsubs.push(store.subscribePresence(code, function(list){ S.presence = list; renderPreservingInput(); }));
-  unsubs.push(store.subscribeNudges(code, function(list){ S.nudges = list; pruneOldNudges(list); renderPreservingInput(); }));
+  unsubs.push(store.subscribeItems(code, function(items){ S.items = items; pruneStalePhotos(items); backgroundRender(); }, syncError));
+  unsubs.push(store.subscribePresence(code, function(list){ S.presence = list; backgroundRender(); }));
+  unsubs.push(store.subscribeNudges(code, function(list){ S.nudges = list; pruneOldNudges(list); backgroundRender(); }));
   startPresenceHeartbeat();
   requestPersistentStorage();
 
@@ -1616,9 +1685,14 @@ function findExistingMatch(name, fuzzy){
   return existing || null;
 }
 
+// appHtml returns four parts separated by RMARK: the top (header, banners,
+// tabs, store chips), the input row, the suggestions, and the main area.
+// doRender puts each in its own region and only rewrites the ones that
+// changed, so typing never rebuilds the box being typed in.
+var RMARK = "\u0001R\u0001";
 function appHtml(){
   var listCount = S.items.filter(function(it){ return it.status==="active"; }).length;
-  var html = '<div class="app-top">';
+  var html = '';
   html += '<div class="app-header"><div class="app-title"><span class="mark">'+markSvg(26)+'</span><span class="title-text">One Cart</span></div>'+
     '<div class="header-actions">'+
     '<button class="icon-btn" id="nudge-btn" aria-label="Nudge your partner">'+ICONS.send+'</button>'+
@@ -1655,9 +1729,11 @@ function appHtml(){
   }
 
   if(S.view==="list"){
-    html += '<form class="add-row" id="add-item-form"><input type="text" id="new-item-input" class="text-input" placeholder="Search or add a grocery…" autocomplete="off" enterkeyhint="done" value="'+escapeHtml(S.searchQuery||"")+'">'+
+    // No value="" here: the live box keeps what's typed, and doRender syncs it
+    // from S.searchQuery only when the app itself changes the text.
+    html += RMARK + '<form class="add-row" id="add-item-form"><input type="text" id="new-item-input" class="text-input" placeholder="Search or add a grocery…" autocomplete="off" enterkeyhint="done">'+
       '<button class="icon-btn" id="scan-add-btn" type="button" aria-label="Scan barcode to add">'+ICONS.camera+'</button>'+
-      '<button class="btn btn-primary" id="add-item-btn" type="submit">Add</button></form>';
+      '<button class="btn btn-primary" id="add-item-btn" type="submit">Add</button></form>' + RMARK;
 
     var suggestions = searchSuggestions(S.searchQuery||"");
     if(suggestions.length){
@@ -1671,7 +1747,7 @@ function appHtml(){
     if(swipeHintWanted()){
       html += '<div class="hint-row"><span>👉 Swipe a row right to check it off, left to take it off the list.</span><button class="link-btn" id="swipe-hint-dismiss">Got it</button></div>';
     }
-    html += '</div>'; // .app-top
+    html += RMARK;
 
     var items = activeItems();
     var q = (S.searchQuery||"").trim();
@@ -1712,8 +1788,7 @@ function appHtml(){
     }
   } else if(S.view==="browse"){
     var bq = (S.browseQuery||"").trim().toLowerCase();
-    html += '<div class="add-row" style="padding-bottom:10px;"><input type="search" id="browse-search" class="text-input" placeholder="Find in your catalog…" autocomplete="off" enterkeyhint="search" value="'+escapeHtml(S.browseQuery||"")+'"></div>';
-    html += '</div>'; // .app-top
+    html += RMARK + '<div class="add-row" style="padding-bottom:10px;"><input type="search" id="browse-search" class="text-input" placeholder="Find in your catalog…" autocomplete="off" enterkeyhint="search"></div>' + RMARK + RMARK;
     var favorites = bq ? [] : favoriteCandidates();
     var allBrowse = browseAlphabetical().filter(function(it){ return !bq || (it.name||"").toLowerCase().indexOf(bq) !== -1; });
     var chipHtml = function(it){
@@ -1748,7 +1823,7 @@ function appHtml(){
     }
     html += '</div>';
   } else {
-    html += '</div>'; // .app-top
+    html += RMARK + RMARK + RMARK;
     var done = doneItems();
     if(done.length){
       html += '<div style="padding:6px 18px 0;text-align:right;"><button class="link-btn" id="clear-history-btn" style="padding:4px 0;">Clear history</button></div>';
@@ -1809,7 +1884,7 @@ function bindApp(){
   if((b=document.getElementById("tab-list"))) b.onclick = function(){ S.view="list"; render(); };
   if((b=document.getElementById("tab-browse"))) b.onclick = function(){ S.view="browse"; S.searchQuery=""; S.browseQuery=""; render(); };
   var bsearch = document.getElementById("browse-search");
-  if(bsearch) bsearch.oninput = function(){ S.browseQuery = bsearch.value; renderPreservingInput(); };
+  if(bsearch) bsearch.oninput = function(){ S.browseQuery = bsearch.value; backgroundRender(); };
   if((b=document.getElementById("swipe-hint-dismiss"))) b.onclick = function(){ try{ localStorage.setItem("thoc_swipe_hint","done"); }catch(e){} render(); };
   if((b=document.getElementById("tab-history"))) b.onclick = function(){ S.view="history"; S.searchQuery=""; render(); };
 
@@ -1861,7 +1936,7 @@ function bindApp(){
   }
   var addForm = document.getElementById("add-item-form");
   if(addForm) addForm.onsubmit = function(e){ e.preventDefault(); submitNewItem(); };
-  if(input) input.oninput = function(){ S.searchQuery = input.value; renderPreservingInput(); };
+  if(input) input.oninput = function(){ S.searchQuery = input.value; backgroundRender(); };
   if((b=document.getElementById("scan-add-btn"))) b.onclick = function(){
     openSheet({type:"scan"});
     startBarcodeScan();
@@ -1920,6 +1995,7 @@ function bindApp(){
 // is untouched; touches starting at the left screen edge are left to iOS's
 // back-swipe; re-renders are held while a finger is down.
 function attachRowSwipe(row){
+  if(row.__swipeBound) return; row.__swipeBound = true;
   var wrap = row.parentElement;
   if(!wrap || !wrap.classList.contains("swipe-wrap")) return;
   var under = {check: wrap.querySelector(".swipe-under.check"), off: wrap.querySelector(".swipe-under.off")};
@@ -1985,6 +2061,7 @@ function attachRowSwipe(row){
 // Pull a sheet down to dismiss it, like a native modal: from the handle or
 // title anywhere, or from anywhere once the sheet's own scroll is at the top.
 function attachSheetDrag(sheet){
+  if(sheet.__dragBound) return; sheet.__dragBound = true;
   var sy=0, st=0, dy=0, dragging=false, fromTop=false, maybe=false;
   sheet.addEventListener("touchstart", function(e){
     if(e.touches.length!==1) return;
@@ -2496,6 +2573,7 @@ function bindSheet(){
     };
     document.querySelectorAll("[data-photo-pick]").forEach(function(lbl){
       // The <label> opens the picker natively; just remember which item it's for.
+      if(lbl.__pickBound) return; lbl.__pickBound = true;
       lbl.addEventListener("click", function(){ flushNoteIfOpen(); pendingPhotoItemId = item.id; });
     });
     var pasteBtn = document.getElementById("paste-photo-btn");
