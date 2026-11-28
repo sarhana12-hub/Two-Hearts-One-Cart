@@ -145,6 +145,8 @@
   .app-title .mark{display:flex;color:var(--accent);flex:0 0 auto;}
   .app-title .title-text{overflow:hidden;text-overflow:ellipsis;}
   .header-actions{display:flex;gap:0;flex:0 0 auto;color:var(--ink);}
+  .presence-quiet{display:flex;align-items:center;gap:7px;margin:-2px 18px 8px;font-size:13px;font-weight:600;color:var(--ink-soft);}
+  .live-dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--checked-green);box-shadow:0 0 0 3px color-mix(in srgb, var(--checked-green) 22%, transparent);}
   .presence-banner{margin:0 18px 10px;padding:8px 12px;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);font-size:14px;font-weight:600;}
   .offline-pill{margin:0 18px 10px;padding:8px 12px;border-radius:12px;border:1px dashed var(--border);color:var(--ink-soft);font-size:14px;font-weight:600;}
   /* iOS-style segmented control */
@@ -985,7 +987,7 @@ var store = {
       nameKey: nameKey,
       storeTags: storeTags || [],
       status: "active",
-      checked: false,
+      checked: false, checkedBy: deleteField(), checkedAt: deleteField(),
       note: deleteField(), noteImage: deleteField(), noteThumb: deleteField(), qty: deleteField(),
       timesAdded: increment(1),
       addedBy: uid,
@@ -1002,7 +1004,8 @@ var store = {
   // starts with a clean slate (last trip's note and photo don't carry over).
   restoreItem: function(code, id, uid){
     var patch = {
-      status:"active", checked:false, timesAdded: increment(1), lastAddedAt: serverTimestamp(), addedBy: uid,
+      status:"active", checked:false, checkedBy: deleteField(), checkedAt: deleteField(),
+      timesAdded: increment(1), lastAddedAt: serverTimestamp(), addedBy: uid,
       note: deleteField(), noteImage: deleteField(), noteThumb: deleteField(), qty: deleteField()
     };
     if(photoKept(id)){ delete patch.noteImage; delete patch.noteThumb; }
@@ -1020,8 +1023,12 @@ var store = {
     });
     return batch.commit();
   },
+  // checkedBy/checkedAt power "Lexi is shopping": checking things off is the
+  // one reliable sign someone is actually in a store.
   toggleChecked: function(code, id, checked){
-    return updateDoc(doc(dbase,"groceryLists",code,"items",id), {checked: checked});
+    return updateDoc(doc(dbase,"groceryLists",code,"items",id), checked
+      ? {checked: true, checkedBy: S.meUid, checkedAt: serverTimestamp()}
+      : {checked: false, checkedBy: deleteField(), checkedAt: deleteField()});
   },
   // Notes/photos are left in place here (so Undo is lossless) and cleared the
   // next time the item is added instead - same thing from the user's side.
@@ -1086,6 +1093,11 @@ var store = {
   },
   joinSpace: function(code, uid, name){
     return updateDoc(doc(dbase,"groceryLists",code), {people: arrayUnion({uid:uid, name:name})});
+  },
+  // Leaving clears the heartbeat so the other phone drops "has the list
+  // open" within seconds instead of waiting for it to go stale.
+  leavePresence: function(code, uid){
+    return setDoc(doc(dbase,"groceryLists",code,"presence",uid), {lastActive: deleteField()}, {merge:true});
   },
   updatePresence: function(code, uid, name){
     return setDoc(doc(dbase,"groceryLists",code,"presence",uid), {name:name, lastActive: serverTimestamp()}, {merge:true});
@@ -1273,34 +1285,76 @@ function stopEnsure(){
   if(ensureOnline){ window.removeEventListener("online", ensureOnline); ensureOnline = null; }
 }
 
-// Presence: a lightweight per-person heartbeat doc so partners can see when
-// each other has the list open right now. Piggybacks the same interval to
-// also re-render, since "is that heartbeat now stale" only changes with time,
-// not with any Firestore event we'd otherwise react to.
-var presenceInterval = null;
+// Presence has two levels, both about your partner (never your own other
+// devices, and each name once):
+//  - "has the list open": a heartbeat saved every 20s while the app is on
+//    screen, cleared the moment it's closed or backgrounded, and treated as
+//    stale after 60s in case that "left" never made it out (iOS can suspend
+//    the app before the write goes through).
+//  - "is shopping": they checked something off in the last 20 minutes and it
+//    is still on the list. Opening the app on the couch doesn't count.
+// The heartbeat interval also re-renders, since staleness only changes with time.
+var PRESENCE_BEAT_MS = 20000, PRESENCE_STALE_MS = 60000, SHOPPING_WINDOW_MS = 20*60000;
+var presenceInterval = null, presenceCode = null, presenceLeft = false;
 function presenceBeat(){
-  if(S.spaceCode && S.meUid && document.visibilityState==="visible"){
-    store.updatePresence(S.spaceCode, S.meUid, S.me).catch(function(){});
+  if(S.spaceCode && S.meUid){
+    if(document.visibilityState==="visible"){
+      presenceLeft = false;
+      store.updatePresence(S.spaceCode, S.meUid, S.me).catch(function(){});
+    } else {
+      presenceLeave();
+    }
   }
   backgroundRender();
 }
+function presenceLeave(){
+  if(presenceLeft || !presenceCode || !S.meUid) return;
+  presenceLeft = true;
+  store.leavePresence(presenceCode, S.meUid).catch(function(){});
+}
 function startPresenceHeartbeat(){
   stopPresenceHeartbeat();
+  presenceCode = S.spaceCode; presenceLeft = false;
   presenceBeat();
-  presenceInterval = setInterval(presenceBeat, 25000);
+  presenceInterval = setInterval(presenceBeat, PRESENCE_BEAT_MS);
   document.addEventListener("visibilitychange", presenceBeat);
 }
 function stopPresenceHeartbeat(){
   if(presenceInterval){ clearInterval(presenceInterval); presenceInterval=null; }
   document.removeEventListener("visibilitychange", presenceBeat);
+  presenceLeave();   // leaving this list: tell it right away
+  presenceCode = null;
 }
+window.addEventListener("pagehide", presenceLeave);
+function isMyPresence(p){
+  return p.uid===S.meUid || isMe(p.uid) || !!(p.name && S.me && sameName(p.name, S.me));
+}
+function namesList(names){ return names.map(function(n){ return escapeHtml(n); }).join(" & "); }
+// Partner names with the app open right now, each once.
 function activePartners(){
-  var now = Date.now();
-  return S.presence.filter(function(p){
-    if(p.uid===S.meUid) return false;
+  var now = Date.now(), seen = {}, out = [];
+  S.presence.forEach(function(p){
+    if(isMyPresence(p)) return;
     var ms = (p.lastActive && p.lastActive.toMillis) ? p.lastActive.toMillis() : 0;
-    return (now-ms) < 90000;
+    if(now - ms >= PRESENCE_STALE_MS) return;
+    var name = p.name || personName(p.uid) || "Your partner";
+    var key = name.trim().toLowerCase();
+    if(seen[key]) return; seen[key] = true; out.push(name);
   });
+  return out;
+}
+// Partner names who checked something off recently that's still on the list.
+function shoppingPartners(){
+  var now = Date.now(), seen = {}, out = [];
+  S.items.forEach(function(it){
+    if(it.status!=="active" || !it.checked || !it.checkedBy || isMe(it.checkedBy)) return;
+    var ms = (it.checkedAt && it.checkedAt.toMillis) ? it.checkedAt.toMillis() : 0;
+    if(now - ms > SHOPPING_WINDOW_MS) return;
+    var name = personName(it.checkedBy) || "Your partner";
+    var key = name.trim().toLowerCase();
+    if(seen[key]) return; seen[key] = true; out.push(name);
+  });
+  return out;
 }
 
 function persistSpace(){ try{ localStorage.setItem("thoc_space", S.spaceCode||""); }catch(e){} }
@@ -1699,9 +1753,15 @@ function appHtml(){
     '<button class="icon-btn" id="help-btn" aria-label="Help">'+ICONS.help+'</button>'+
     '<button class="icon-btn" id="settings-btn" aria-label="Settings">'+ICONS.settings+'</button>'+
     '</div></div>';
-  var partners = activePartners();
-  if(partners.length){
-    html += '<div class="presence-banner">🛒 '+partners.map(function(p){ return escapeHtml(p.name||"Your partner"); }).join(" & ")+' shopping now</div>';
+  var shoppers = shoppingPartners();
+  var openers = activePartners().filter(function(n){ return !shoppers.some(function(s){ return sameName(s, n); }); });
+  if(shoppers.length){
+    var onList = S.items.filter(function(it){ return it.status==="active"; });
+    var inCart = onList.filter(function(it){ return it.checked; }).length;
+    html += '<div class="presence-banner">🛒 '+namesList(shoppers)+(shoppers.length>1?' are':' is')+' shopping · '+inCart+' of '+onList.length+' in the cart</div>';
+  }
+  if(openers.length){
+    html += '<div class="presence-quiet" role="status"><span class="live-dot" aria-hidden="true"></span>'+namesList(openers)+(openers.length>1?' have':' has')+' the list open</div>';
   }
   if(S.offline){
     html += '<div class="offline-pill">📵 Offline — changes will sync when you\'re back online</div>';
@@ -2182,7 +2242,7 @@ var HELP_TEXT = {
       "Tap an item's name to add a note (quantity, brand, instructions) or tag which stores carry it. Only tag a store if the item is exclusive to it — an untagged item is assumed to be carried everywhere, so it'll keep showing up no matter which store filter is selected. Items your partner added show a little 💗 with their name.",
       "From that same panel, add a photo of exactly what you want: Camera takes one now, Library picks one you already have, and Paste drops in a picture you copied from a website or a text (long-press Paste in the note box works too). It shows as a small thumbnail on the list; tap it to see it full screen in the store. Scanning the barcode is still there as a shortcut for packaged brands, hit-or-miss as ever. Normally the photo starts fresh the next time the item is added, like the note. Turn on Keep this photo under it and it stays with the item for good, shows in History with a 📌, and is there again next time you add it.",
       "The bottom of that panel also shows who added the item and when, so you can tell at a glance whether it's still worth buying or just stale leftover.",
-      "If your partner has the list open at the same time, you'll see a banner up top letting you know they're shopping right now.",
+      "Up top, a small green dot says when your partner has the list open right now. Once they start checking things off, it turns into a banner that says they're shopping and how much of the list is in the cart.",
       "Quantities: type \"3 lemons\" or \"lemons x3\" to set a count, or use the +/- stepper on the item's panel. Counts show as a ×3 badge and, like notes, reset the next time the item is added.",
       "The 💌 up top (and the Ask … anything else? link during a trip) nudges your partner: it writes a quick text for you — \"Heading to the store\" before you leave, \"Heading to checkout\" once you're checking things off — and opens Messages with it ready to send (straight to them if you've both added phone numbers in Settings). The note also shows at the top of their list the next time they open the app."
     ]
